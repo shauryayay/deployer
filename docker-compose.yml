@@ -1,0 +1,32 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - deployer-net
+
+  control-plane:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - DEPLOYER_REDIS_URL=redis://redis:6379
+      - DEPLOYER_MODELS_DIR=/app/models_store
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - models_data:/app/models_store
+    depends_on:
+      - redis
+    networks:
+      - deployer-net
+
+networks:
+  deployer-net:
+    driver: bridge
+
+volumes:
+  redis_data:
+  models_data:

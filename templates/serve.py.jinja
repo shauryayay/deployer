@@ -1,0 +1,96 @@
+"""Auto-generated model serving endpoint for {{ model_name }} ({{ framework }})."""
+
+import time
+from contextlib import asynccontextmanager
+
+import numpy as np
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+MODEL = None
+METRICS = {"requests": 0, "errors": 0, "total_latency": 0.0}
+
+
+def load_model():
+    """Load the model file from disk."""
+    {% if framework == "sklearn" %}
+    import joblib
+    return joblib.load("/app/model_file")
+    {% elif framework == "pytorch" %}
+    import torch
+    model = torch.load("/app/model_file", map_location="cpu", weights_only=False)
+    if hasattr(model, "eval"):
+        model.eval()
+    return model
+    {% elif framework == "tensorflow" %}
+    import tensorflow as tf
+    return tf.keras.models.load_model("/app/model_file")
+    {% endif %}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global MODEL
+    MODEL = load_model()
+    yield
+
+
+app = FastAPI(title="{{ model_name }}", lifespan=lifespan)
+
+
+class PredictRequest(BaseModel):
+    input: list[list[float]]
+
+
+class PredictResponse(BaseModel):
+    predictions: list
+
+
+@app.post("/predict", response_model=PredictResponse)
+async def predict(request: PredictRequest):
+    start = time.time()
+    METRICS["requests"] += 1
+    try:
+        data = np.array(request.input)
+        {% if framework == "sklearn" %}
+        predictions = MODEL.predict(data).tolist()
+        {% elif framework == "pytorch" %}
+        import torch
+        with torch.no_grad():
+            tensor = torch.FloatTensor(data)
+            output = MODEL(tensor)
+            predictions = output.numpy().tolist()
+        {% elif framework == "tensorflow" %}
+        predictions = MODEL.predict(data, verbose=0).tolist()
+        {% endif %}
+        METRICS["total_latency"] += time.time() - start
+        return PredictResponse(predictions=predictions)
+    except Exception as e:
+        METRICS["errors"] += 1
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy", "model_loaded": MODEL is not None}
+
+
+@app.get("/ready")
+async def ready():
+    if MODEL is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    return {"status": "ready"}
+
+
+@app.get("/metrics")
+async def metrics():
+    avg_latency = (
+        METRICS["total_latency"] / METRICS["requests"]
+        if METRICS["requests"] > 0
+        else 0.0
+    )
+    return {
+        "requests_total": METRICS["requests"],
+        "errors_total": METRICS["errors"],
+        "avg_latency_seconds": round(avg_latency, 4),
+    }
